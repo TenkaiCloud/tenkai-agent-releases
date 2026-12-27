@@ -1,0 +1,52 @@
+name: Publish Runtime
+run-name: Publish Runtime ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the v prefix
+        required: true
+        type: string
+      digest:
+        description: Expected OCI index digest (sha256:...) from Tenkai
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+      DIGEST: ${{ inputs.digest }}
+    steps:
+      - name: Install Skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Check the release archive and the index pinned by Tenkai
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          file="tenkai-runtime-$VERSION.oci.tar"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -p "$file" -p "$file.sha256"
+          sha256sum --check "$file.sha256"
+          skopeo inspect --raw "oci-archive:$file:release" > index.json
+          echo "${DIGEST#sha256:}  index.json" | sha256sum --check
+
+      - name: Publish all platforms without changing the index digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          image="docker://ghcr.io/tenkaicloud/tenkai-runtime:$VERSION"
+          skopeo copy --all --preserve-digests "oci-archive:tenkai-runtime-$VERSION.oci.tar:release" "$image"
+          skopeo inspect --raw "$image" | sha256sum | grep -Fx "${DIGEST#sha256:}  -"
